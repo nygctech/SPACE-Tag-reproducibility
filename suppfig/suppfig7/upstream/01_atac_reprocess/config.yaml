@@ -1,0 +1,23 @@
+# Inputs of the ATAC-seq workflow. Replace the three <placeholders> with a local mm10 Bowtie2 index prefix,
+# the mm10 chrom.sizes file and the folder holding SRR6819238_1.fastq and SRR6819238_2.fastq (download_sra.sh).
+# config.yaml
+# --- CONFIGURATION FILE ---
+
+# 1. Genome Reference
+# NOTE: This must be the PREFIX of your Bowtie2 index files (e.g., /path/mm10.1.bt2 -> prefix is /path/mm10)
+GENOME_INDEX_PREFIX: "<path to mm10 Bowtie2 index prefix>"
+GENOME_CHROMSIZES: "<path to mm10.chrom.sizes>" # Used by deepTools
+
+# 2. Input Directory
+RAW_DATA_DIR: "<folder with SRR6819238_1.fastq and SRR6819238_2.fastq>"
+
+# 3. Output Directory Base (Paths will be expanded in Snakefile)
+OUT_DIR_BASE: "results"
+
+# 4. Sample Names (List of base names for your FASTQ files)
+SAMPLES:
+  - "SRR6819238"
+
+# 5. Parameters
+MACS3_GENOME_SIZE: "mm"  # Mus musculus genome size
+MACS3_FDR: 0.05

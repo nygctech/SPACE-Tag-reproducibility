@@ -1,0 +1,197 @@
+# Purpose: reprocess adult mouse prefrontal cortex ATAC-seq (Cusanovich et al.; GSM3034633, SRR6819238) into the
+#   RPGC-normalised bigWig used as the ATAC-seq track of Supplementary Fig. 7.
+# Inputs: SRR6819238_{1,2}.fastq (download_sra.sh), mm10 Bowtie2 index (config.yaml). Output used downstream:
+#   results/04_bigwigs/SRR6819238.5.bw. Software: Snakemake 7.32.4 and the Lmod modules named in each rule
+#   (FastQC 0.11.9, Bowtie2 2.4.5, SAMtools 1.16.1, MACS3 3.0.3, deepTools 3.5.6); see environment.yml.
+configfile: "config.yaml"
+
+# --- DEFINE EXPANDED PATHS IN PYTHON ---
+OUT_DIR = config["OUT_DIR_BASE"]
+QC_DIR = OUT_DIR + "/01_qc"
+BAM_DIR = OUT_DIR + "/02_mapping_bams"
+PEAK_DIR = OUT_DIR + "/03_peaks"
+BW_DIR = OUT_DIR + "/04_bigwigs"
+
+# Define the overall target files
+rule all:
+    input:
+        expand(BW_DIR + "/{sample}.5.bw", sample=config["SAMPLES"]),
+        expand(PEAK_DIR + "/{sample}_peaks.narrowPeak", sample=config["SAMPLES"]),
+        # CORRECTED: Use _1_ and _2_ to match FastQC output
+        expand(QC_DIR + "/{sample}_1_fastqc.html", sample=config["SAMPLES"]),
+        expand(QC_DIR + "/{sample}_2_fastqc.html", sample=config["SAMPLES"])
+
+# ======================================================================
+# 1. Quality Control (FastQC)
+# ======================================================================
+
+rule fastqc:
+    input:
+        R1 = config["RAW_DATA_DIR"] + "/{sample}_1.fastq",
+        R2 = config["RAW_DATA_DIR"] + "/{sample}_2.fastq"
+    output:
+        QC_DIR + "/{sample}_1_fastqc.html",
+        QC_DIR + "/{sample}_2_fastqc.html"
+    params:
+        outdir = QC_DIR
+    shell:
+        """
+        module load FastQC/0.11.9-Java-11
+        
+        mkdir -p {params.outdir}
+        fastqc -o {params.outdir} {input.R1} {input.R2}
+        
+        # Safety touch for NFS cache coherence
+        touch {output} 
+        """
+
+# ======================================================================
+# 2. Alignment (Bowtie2)
+# ======================================================================
+
+rule bowtie2_align:
+    input:
+        R1 = config["RAW_DATA_DIR"] + "/{sample}_1.fastq",
+        R2 = config["RAW_DATA_DIR"] + "/{sample}_2.fastq",
+        index = [
+            config["GENOME_INDEX_PREFIX"] + "." + suffix
+            for suffix in ["1.bt2", "2.bt2", "3.bt2", "4.bt2", "rev.1.bt2", "rev.2.bt2"]
+        ] 
+    output:
+        temp(BAM_DIR + "/{sample}.raw.sam")
+    params:
+        index_prefix = config["GENOME_INDEX_PREFIX"],
+        threads = 8,
+        preset = "--very-sensitive-local" 
+    threads: 8
+    shell:
+        """
+        module load Bowtie2/2.4.5-GCC-11.3.0
+        bowtie2 {params.preset} \
+            -x {params.index_prefix} \
+            -1 {input.R1} \
+            -2 {input.R2} \
+            -p {threads} \
+            -S {output}
+        """
+
+# ======================================================================
+# 3. Filtering and Sorting (samtools)
+# ======================================================================
+
+rule sam_to_filtered_bam:
+    input:
+        BAM_DIR + "/{sample}.raw.sam"
+    output:
+        BAM_DIR + "/{sample}.filtered.bam"
+    threads: 2
+    shell:
+        """
+        module load SAMtools/1.16.1-GCC-11.3.0
+        # Filter (unmapped, secondary, supplementary) and then sort
+        samtools view -bS -F 4 -F 256 -F 1024 {input} | \
+        samtools sort -@ {threads} -o {output}
+        """
+
+# ======================================================================
+# 3b. Add Mate Info (samtools fixmate) <-- FINAL CORRECTION
+# ======================================================================
+
+rule fixmate_bam:
+    input:
+        BAM_DIR + "/{sample}.filtered.bam"
+    output:
+        temp(BAM_DIR + "/{sample}.fixedmate.bam")
+    threads: 8
+    log:
+        "logs/fixmate_bam/{sample}.log"
+    shell:
+        """
+        module load SAMtools/1.16.1-GCC-11.3.0
+        
+        # 1. Sort the input by READ NAME (-n)
+        # 2. Pipe the stream into fixmate (outputs Name-sorted BAM)
+        # 3. Pipe the Name-sorted BAM into samtools sort (to re-sort by coordinate, default)
+        
+        samtools sort -@ {threads} -n {input} | \
+        samtools fixmate -@ {threads} -m - - | \
+        samtools sort -@ {threads} -o {output}
+        """
+# NOTE: I also increased the threads to 8, which is suitable for the high I/O nature of sorting.
+
+
+# ======================================================================
+# 4. Deduplication (samtools markdup)
+# ======================================================================
+
+rule deduplicate_bam:
+    input:
+        # UPDATED INPUT to use the fixedmate BAM
+        BAM_DIR + "/{sample}.fixedmate.bam"
+    output:
+        BAM_DIR + "/{sample}.dedup.bam"
+    threads: 2
+    shell:
+        """
+        module load SAMtools/1.16.1-GCC-11.3.0
+        # samtools markdup now has the required MC tag
+        samtools markdup -r {input} {output}
+        samtools index {output}
+        """
+
+# ======================================================================
+# 5. Peak Calling (MACS3)
+# ======================================================================
+
+rule macs3_callpeak:
+    input:
+        BAM_DIR + "/{sample}.dedup.bam"
+    output:
+        peaks = PEAK_DIR + "/{sample}_peaks.narrowPeak",
+        qc_file = PEAK_DIR + "/{sample}_treat_pileup.bdg"
+    params:
+        genome = config["MACS3_GENOME_SIZE"],
+        fdr = config["MACS3_FDR"],
+        name = "{sample}",
+        outdir = PEAK_DIR
+    shell:
+        """
+        module load MACS3/3.0.3
+        macs3 callpeak \
+            -t {input} \
+            -f BAMPE \
+            -g {params.genome} \
+            -q {params.fdr} \
+            --nolambda \
+            --nomodel \
+            --extsize 147 \
+            --outdir {params.outdir} \
+            -n {params.name}
+        """
+
+# ======================================================================
+# 6. BigWig Generation (deepTools bamCoverage)
+# ======================================================================
+
+rule bam_to_bigwig:
+    input:
+        bam = BAM_DIR + "/{sample}.dedup.bam",
+        sizes = config["GENOME_CHROMSIZES"]
+    output:
+        BW_DIR + "/{sample}.5.bw"
+    params:
+        threads = 8,
+        norm = "CPM"
+    threads: 8
+    shell:
+        """
+        module load deeptools/3.5.6
+        bamCoverage -p {threads} \
+            --bam {input.bam} \
+            -o {output} \
+            --binSize 20 \
+            --smoothLength 300 \
+            --normalizeUsing RPGC \
+            --effectiveGenomeSize 2150570000 \
+            --ignoreForNormalization chrX
+        """

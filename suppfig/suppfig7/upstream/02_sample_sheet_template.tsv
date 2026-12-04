@@ -1,0 +1,9 @@
+# Sample sheet for 02_filter_bams_by_topic.sh: one line per section, tab-separated, lines starting with # are skipped.
+# Column 1: section name, equal to the prefix of <section name>_topic_<topics>_barcodes.txt and of the barcodes in it.
+# Column 2: deduplicated BAM of that section from the spatial_multiome_processing pipeline (CB tag = spot barcode).
+# Supplementary Fig. 7: one sheet per mark. H3K27me3: the 5 sections below. H3K27ac: 4 sections in the same format.
+<H3K27me3 section 1>	<path to section 1 deduplicated BAM>
+<H3K27me3 section 2>	<path to section 2 deduplicated BAM>
+<H3K27me3 section 3>	<path to section 3 deduplicated BAM>
+<H3K27me3 section 4>	<path to section 4 deduplicated BAM>
+<H3K27me3 section 5>	<path to section 5 deduplicated BAM>
